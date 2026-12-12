@@ -15,17 +15,18 @@ STATE = {}
 WELCOME = """أهلاً بيك 👋
 
 المواقع المتاحه:
-YouTube
-TikTok
-Facebook
-Instagram Reels - Story
-Threads
-X (Twitter)
-Snapchat
-Pinterest
-Reddit
-Vimeo
-SoundCloud"""
+
+<b>YouTube</b>
+<b>TikTok</b>
+<b>Facebook</b>
+<b>Instagram</b> Reels - Story
+<b>Threads</b>
+<b>X (Twitter)</b>
+<b>Snapchat</b>
+<b>Pinterest</b>
+<b>Reddit</b>
+<b>Vimeo</b>
+<b>SoundCloud</b>"""
 
 SITES_HINT = {
     "tiktok": "TikTok", "instagram": "Instagram", "facebook": "Facebook",
@@ -43,8 +44,10 @@ def api(method, **kwargs):
         return {}
 
 
-def send_message(chat_id, text, reply_to=None, markup=None):
+def send_message(chat_id, text, reply_to=None, markup=None, parse_mode=None):
     data = {"chat_id": chat_id, "text": text, "disable_web_page_preview": "true"}
+    if parse_mode:
+        data["parse_mode"] = parse_mode
     if reply_to:
         data["reply_to_message_id"] = reply_to
     if markup:
@@ -84,12 +87,7 @@ def qualities(info):
         h = f.get("height")
         if f.get("vcodec") not in (None, "none") and h:
             hs.add(int(h))
-    hs = sorted(hs, reverse=True)
-    pick = []
-    for want in (2160, 1440, 1080, 720, 480, 360, 240):
-        if any(abs(h - want) <= want * 0.12 for h in hs):
-            pick.append(want)
-    return pick or hs[:5]
+    return sorted(hs, reverse=True)
 
 
 def do_download(chat_id, url, as_audio, height, reply_to, title_hint=None):
@@ -133,8 +131,7 @@ def do_download(chat_id, url, as_audio, height, reply_to, title_hint=None):
 
 
 def handle_url(chat_id, url, reply_to):
-    site = next((v for k, v in SITES_HINT.items() if k in url.lower()), None)
-    send_message(chat_id, f"بشوف اللينك{' بتاع ' + site if site else ''}...", reply_to)
+    send_message(chat_id, "جاري البحث 🔍", reply_to)
     try:
         info = probe(url)
     except Exception as e:
@@ -143,7 +140,7 @@ def handle_url(chat_id, url, reply_to):
         return
     STATE[chat_id] = {"url": url, "title": info.get("title"), "reply_to": reply_to,
                       "qualities": qualities(info)}
-    send_message(chat_id, "متاح ✅\nتحب تحمّله إزاي؟", reply_to,
+    send_message(chat_id, "اختر نوع التحميل:", reply_to,
                  markup={"inline_keyboard": [[
                      {"text": "MP4 فيديو", "callback_data": "type:mp4"},
                      {"text": "MP3 صوت", "callback_data": "type:mp3"}]]})
@@ -159,7 +156,6 @@ def handle_callback(cb):
         send_message(chat_id, "ابعتلي اللينك تاني من فضلك.", msg_id)
         return
     if data == "type:mp3":
-        send_message(chat_id, "بنزّل الصوت...", msg_id)
         threading.Thread(target=do_download, args=(chat_id, st["url"], True, None, msg_id, st.get("title")), daemon=True).start()
     elif data == "type:mp4":
         qs = st.get("qualities") or []
@@ -173,11 +169,9 @@ def handle_callback(cb):
                 rows.append(row); row = []
         if row:
             rows.append(row)
-        rows.append([{"text": "أعلى جودة", "callback_data": "q:0"}])
-        send_message(chat_id, "اختار الجودة:", msg_id, markup={"inline_keyboard": rows})
+        send_message(chat_id, "اختر الجودة:", msg_id, markup={"inline_keyboard": rows})
     elif data.startswith("q:"):
         q = int(data.split(":")[1])
-        send_message(chat_id, f"بنزّل {q}p..." if q else "بنزّل بأعلى جودة...", msg_id)
         threading.Thread(target=do_download, args=(chat_id, st["url"], False, q or None, msg_id, st.get("title")), daemon=True).start()
 
 
@@ -192,7 +186,7 @@ def handle(update):
     text = (msg.get("text") or "").strip()
     reply_to = msg["message_id"]
     if text.startswith("/start") or text.startswith("/help"):
-        send_message(chat_id, WELCOME, reply_to)
+        send_message(chat_id, WELCOME, reply_to, parse_mode="HTML")
         return
     m = URL_RE.search(text)
     if not m:
