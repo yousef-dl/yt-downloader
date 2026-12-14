@@ -126,7 +126,7 @@ def send_file(chat_id, path, as_audio, reply_to=None, title=None):
     size = os.path.getsize(path)
     if size > MAX_UPLOAD:
         send_message(chat_id, f"الملف طلع {size/1048576:.0f} ميجا، وتليجرام مسموح له ٥٠ ميجا بس.", reply_to)
-        return
+        return False
     method = "sendAudio" if as_audio else "sendVideo"
     field = "audio" if as_audio else "video"
     with open(path, "rb") as f:
@@ -140,6 +140,8 @@ def send_file(chat_id, path, as_audio, reply_to=None, title=None):
     if r.status_code != 200:
         log.warning("upload failed: %s %s", r.status_code, r.text[:200])
         send_message(chat_id, "الملف مش عايز يترفع، جرّب جودة أقل.", reply_to)
+        return False
+    return True
 
 
 def probe(url):
@@ -157,7 +159,7 @@ def qualities(info):
     return sorted(hs, reverse=True)
 
 
-def do_download(chat_id, url, as_audio, height, reply_to, title_hint=None):
+def do_download(chat_id, url, as_audio, height, reply_to, title_hint=None, choice_msg=None):
     workdir = tempfile.mkdtemp(prefix="dl_")
     try:
         out = os.path.join(workdir, "%(title).60s.%(ext)s")
@@ -189,7 +191,9 @@ def do_download(chat_id, url, as_audio, height, reply_to, title_hint=None):
             if not files:
                 raise RuntimeError("no file")
             path = files[0]
-        send_file(chat_id, path, as_audio, reply_to, title_hint or info.get("title"))
+        if send_file(chat_id, path, as_audio, reply_to, title_hint or info.get("title")):
+            if choice_msg:
+                api("deleteMessage", chat_id=chat_id, message_id=choice_msg)
     except Exception as e:
         log.warning("download failed: %s", e)
         send_message(chat_id, "معرفتش أحمّله. جرّب لينك تاني.", reply_to)
@@ -198,20 +202,26 @@ def do_download(chat_id, url, as_audio, height, reply_to, title_hint=None):
 
 
 def handle_url(chat_id, url, reply_to):
-    send_message(chat_id, "جاري البحث 🔍", reply_to)
+    search = send_message(chat_id, "جاري البحث 🔍", reply_to)
+    search_id = ((search or {}).get("result") or {}).get("message_id")
     try:
         info = probe(url)
     except Exception as e:
         log.warning("probe failed: %s", e)
+        if search_id:
+            api("deleteMessage", chat_id=chat_id, message_id=search_id)
         send_message(chat_id, "اللينك ده مش متاح للتحميل من هنا.", reply_to)
         return
     STATE[chat_id] = {"url": url, "title": info.get("title"), "reply_to": reply_to,
-                      "qualities": qualities(info)}
+                      "qualities": qualities(info), "choice_msg": None}
     send_preview(chat_id, info, reply_to)
-    send_message(chat_id, "اختر نوع التحميل:", reply_to,
-                 markup={"inline_keyboard": [[
-                     {"text": "MP4 فيديو", "callback_data": "type:mp4"},
-                     {"text": "MP3 صوت", "callback_data": "type:mp3"}]]})
+    chooser = send_message(chat_id, "اختر نوع التحميل:", reply_to,
+                           markup={"inline_keyboard": [[
+                               {"text": "MP4 فيديو", "callback_data": "type:mp4"},
+                               {"text": "MP3 صوت", "callback_data": "type:mp3"}]]})
+    STATE[chat_id]["choice_msg"] = ((chooser or {}).get("result") or {}).get("message_id")
+    if search_id:
+        api("deleteMessage", chat_id=chat_id, message_id=search_id)
 
 
 def handle_callback(cb):
@@ -223,12 +233,14 @@ def handle_callback(cb):
     if not st:
         send_message(chat_id, "ابعتلي اللينك تاني من فضلك.", msg_id)
         return
+    reply_to = st.get("reply_to") or msg_id
+    choice = st.get("choice_msg") or msg_id
     if data == "type:mp3":
-        threading.Thread(target=do_download, args=(chat_id, st["url"], True, None, msg_id, st.get("title")), daemon=True).start()
+        threading.Thread(target=do_download, args=(chat_id, st["url"], True, None, reply_to, st.get("title"), choice), daemon=True).start()
     elif data == "type:mp4":
         qs = st.get("qualities") or []
         if not qs:
-            threading.Thread(target=do_download, args=(chat_id, st["url"], False, None, msg_id, st.get("title")), daemon=True).start()
+            threading.Thread(target=do_download, args=(chat_id, st["url"], False, None, reply_to, st.get("title"), choice), daemon=True).start()
             return
         rows, row = [], []
         for q in qs:
@@ -237,10 +249,15 @@ def handle_callback(cb):
                 rows.append(row); row = []
         if row:
             rows.append(row)
-        send_message(chat_id, "اختر الجودة:", msg_id, markup={"inline_keyboard": rows})
+        picker = send_message(chat_id, "اختر الجودة:", reply_to, markup={"inline_keyboard": rows})
+        qid = ((picker or {}).get("result") or {}).get("message_id")
+        if qid:
+            st["choice_msg"] = qid
+            if msg_id != qid:
+                api("deleteMessage", chat_id=chat_id, message_id=msg_id)
     elif data.startswith("q:"):
         q = int(data.split(":")[1])
-        threading.Thread(target=do_download, args=(chat_id, st["url"], False, q or None, msg_id, st.get("title")), daemon=True).start()
+        threading.Thread(target=do_download, args=(chat_id, st["url"], False, q or None, reply_to, st.get("title"), choice), daemon=True).start()
 
 
 def handle(update):
@@ -305,7 +322,7 @@ def keepalive():
 def main():
     if not TOKEN:
         raise SystemExit("BOT_TOKEN missing")
-    log.info("bot v4 starting")
+    log.info("bot v5 starting")
     start_health_server()
     threading.Thread(target=keepalive, daemon=True).start()
     offset = None
